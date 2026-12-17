@@ -1757,9 +1757,9 @@ def _check_env(F, b, a, label, name):
             "restart and is easy to fat-finger.",
             "Read each new value in full; canary like a deploy.",
         )
-    bfrom = {_fmt(e) for e in b.get("envFrom") or []}
-    afrom = {_fmt(e) for e in a.get("envFrom") or []}
-    if bfrom - afrom:
+    bfrom = _envfrom_entries(b.get("envFrom"))
+    afrom = _envfrom_entries(a.get("envFrom"))
+    if set(bfrom) - set(afrom):
         F.add(
             "env-from-removed",
             "medium",
@@ -1768,6 +1768,37 @@ def _check_env(F, b, a, label, name):
             "A whole ConfigMap/Secret stops being injected as env vars.",
             "Confirm every key it provided is unused or provided elsewhere.",
         )
+    for key in sorted(set(bfrom) & set(afrom)):
+        if not bfrom[key] and afrom[key]:
+            kind, ref_name = key
+            F.add(
+                "env-from-optional",
+                "medium",
+                label,
+                "%s container %r envFrom %s %r marked optional: true"
+                % (label, name, kind, ref_name),
+                "With optional: true, a missing ConfigMap/Secret is silently "
+                "skipped and the pod starts without its config.",
+                "Ensure the %s %r exists before deploy or keep optional: false."
+                % (kind, ref_name),
+            )
+
+
+def _envfrom_entries(items):
+    entries = {}
+    for entry in items or []:
+        if isinstance(entry, dict):
+            matched = False
+            for kind in ("configMapRef", "secretRef"):
+                ref = entry.get(kind)
+                if isinstance(ref, dict) and ref.get("name"):
+                    entries[(kind, str(ref["name"]))] = bool(ref.get("optional", False))
+                    matched = True
+                    break
+            if matched:
+                continue
+        entries[("raw", _fmt(entry))] = False
+    return entries
 
 
 _CONFINEMENT_PROFILES = (

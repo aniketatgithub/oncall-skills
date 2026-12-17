@@ -5109,6 +5109,92 @@ class TestCronJobTimeZone(unittest.TestCase):
         self.assertNotIn("cronjob-timezone-change", found)
 
 
+class TestEnvFromOptional(unittest.TestCase):
+    def _deploy(self, env_from, labels=None):
+        d = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "prod"},
+            "spec": {
+                "replicas": 2,
+                "selector": {"matchLabels": {"app": "web"}},
+                "template": {
+                    "metadata": {"labels": {"app": "web"}},
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "web",
+                                "image": "app:1.0.0",
+                                "envFrom": env_from,
+                            }
+                        ]
+                    },
+                },
+            },
+        }
+        if labels is not None:
+            d["metadata"]["labels"] = labels
+        return d
+
+    def test_optional_true_flagged_not_removed(self):
+        for kind in ("configMapRef", "secretRef"):
+            before = self._deploy([{kind: {"name": "web-config"}}])
+            after = self._deploy([{kind: {"name": "web-config", "optional": True}}])
+            F, _, found = rules([before], [after])
+            self.assertIn("env-from-optional", found)
+            self.assertNotIn("env-from-removed", found)
+            self.assertEqual(
+                {i["rule"]: i["severity"] for i in F.items}["env-from-optional"],
+                "medium",
+            )
+
+    def test_removed_still_fires_and_safe_controls_clean(self):
+        # Actually removing a source still fires env-from-removed.
+        _, _, found_removed = rules(
+            [self._deploy([{"configMapRef": {"name": "web-config"}}])],
+            [self._deploy([])],
+        )
+        self.assertIn("env-from-removed", found_removed)
+        self.assertNotIn("env-from-optional", found_removed)
+
+        for before, after in (
+            # Adding a source stays clean.
+            (
+                self._deploy([{"configMapRef": {"name": "web-config"}}]),
+                self._deploy(
+                    [
+                        {"configMapRef": {"name": "web-config"}},
+                        {"secretRef": {"name": "web-secret"}},
+                    ]
+                ),
+            ),
+            # optional: true -> false stays clean.
+            (
+                self._deploy([{"configMapRef": {"name": "web-config", "optional": True}}]),
+                self._deploy([{"configMapRef": {"name": "web-config", "optional": False}}]),
+            ),
+            # Unchanged envFrom next to a label change stays clean.
+            (
+                self._deploy([{"configMapRef": {"name": "web-config"}}]),
+                self._deploy(
+                    [{"configMapRef": {"name": "web-config"}}],
+                    labels={"team": "core"},
+                ),
+            ),
+        ):
+            _, _, found = rules([before], [after])
+            self.assertNotIn("env-from-optional", found)
+            self.assertNotIn("env-from-removed", found)
+
+        # Newly added workload stays clean.
+        _, _, found_new = rules(
+            [],
+            [self._deploy([{"configMapRef": {"name": "web-config", "optional": True}}])],
+        )
+        self.assertNotIn("env-from-optional", found_new)
+        self.assertNotIn("env-from-removed", found_new)
+
+
 class TestJobManualSelector(unittest.TestCase):
     def _job(self, manual=None, labels=None):
         d = {
