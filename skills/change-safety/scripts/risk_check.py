@@ -6454,6 +6454,26 @@ def _check_limit_range(F, before, after, label):
             "Keep the %s entry; tune its values instead of deleting "
             "the guardrail." % etype,
         )
+    # Mirror image: a wholly new entry type starts governing objects
+    # that were previously unbounded, so admission can reject them at
+    # their next create or rollout while this applies cleanly. A
+    # wholly new LimitRange (no before entries) stays clean.
+    if bent:
+        for etype in sorted(set(aent) - set(bent)):
+            F.add(
+                "limitrange-entry-added",
+                "medium",
+                label,
+                "%s spec.limits entry type=%s added" % (label, etype),
+                "New %s objects in the namespace are now governed by "
+                "this entry where none applied before: admission "
+                "rejects objects above its ceiling at their next "
+                "create or rollout, while the LimitRange itself "
+                "applies cleanly." % etype,
+                "Check current %s usage in the namespace against the "
+                "new entry first, or start with a higher bound and "
+                "tighten in steps." % etype,
+            )
     for etype in sorted(set(bent) & set(aent)):
         bentry, aentry = bent[etype], aent[etype]
         bmax = bentry.get("max") or {}
