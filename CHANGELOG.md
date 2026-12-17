@@ -20,6 +20,12 @@ measured values at each release, reproducible with
   parameters unchanged (the old fixture encoded a parameter addition
   as safe). Eval scenarios CS195/CS196: 283 named rules, 196/196
   eval scenarios, 0/84 false positives, 595 unit tests.
+- Change-safety rule `limitrange-entry-added` (medium; issue #201:
+  a matched LimitRange gains a `spec.limits` entry type it did not
+  have before, so previously unbounded objects can be refused at
+  admission). Safe controls in five older tests now expect only this
+  rule for a wholly new entry type. 284 named rules, 196/196 eval
+  scenarios, 0/84 false positives, 597 unit tests.
 
 - Change-safety rules `namespace-psa-enforce-version-downgraded`
   (medium: `enforce-version` pinned to an older Pod Security profile
