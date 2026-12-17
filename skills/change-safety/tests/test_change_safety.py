@@ -5109,6 +5109,98 @@ class TestCronJobTimeZone(unittest.TestCase):
         self.assertNotIn("cronjob-timezone-change", found)
 
 
+class TestCronJobHistoryLimits(unittest.TestCase):
+    def _cronjob(self, successful=None, failed=None, labels=None):
+        d = {
+            "apiVersion": "batch/v1",
+            "kind": "CronJob",
+            "metadata": {"name": "nightly", "namespace": "prod"},
+            "spec": {
+                "schedule": "0 2 * * *",
+                "jobTemplate": {
+                    "spec": {
+                        "template": {
+                            "spec": {
+                                "restartPolicy": "OnFailure",
+                                "containers": [
+                                    {"name": "nightly", "image": "app:1.0.0"}
+                                ],
+                            }
+                        }
+                    }
+                },
+            },
+        }
+        if successful is not None:
+            d["spec"]["successfulJobsHistoryLimit"] = successful
+        if failed is not None:
+            d["spec"]["failedJobsHistoryLimit"] = failed
+        if labels is not None:
+            d["metadata"]["labels"] = labels
+        return d
+
+    def test_history_limit_cut_to_zero_or_4x_flagged(self):
+        F1, _, found1 = rules(
+            [self._cronjob(successful=10)],
+            [self._cronjob(successful=0)],
+        )
+        self.assertIn("cronjob-history-limit-cut", found1)
+        self.assertEqual(
+            {i["rule"]: i["severity"] for i in F1.items}["cronjob-history-limit-cut"],
+            "medium",
+        )
+
+        F2, _, found2 = rules(
+            [self._cronjob(failed=10)],
+            [self._cronjob(failed=0)],
+        )
+        self.assertIn("cronjob-history-limit-cut", found2)
+        self.assertEqual(
+            {i["rule"]: i["severity"] for i in F2.items}["cronjob-history-limit-cut"],
+            "medium",
+        )
+
+        # Unset -> 0 also cuts from k8s default (3 / 1) to 0.
+        _, _, found_unset_zero = rules(
+            [self._cronjob()],
+            [self._cronjob(failed=0)],
+        )
+        self.assertIn("cronjob-history-limit-cut", found_unset_zero)
+
+        # 4x+ cut from set value (12 -> 3, or 12 -> unset which defaults to 3).
+        _, _, found_4x = rules(
+            [self._cronjob(successful=12)],
+            [self._cronjob(successful=3)],
+        )
+        self.assertIn("cronjob-history-limit-cut", found_4x)
+
+        _, _, found_removed_4x = rules(
+            [self._cronjob(failed=4)],
+            [self._cronjob(failed=None)],
+        )
+        self.assertIn("cronjob-history-limit-cut", found_removed_4x)
+
+    def test_history_limit_safe_controls_clean(self):
+        for before, after in (
+            # Raising limits stays clean.
+            (self._cronjob(successful=3, failed=1), self._cronjob(successful=10, failed=5)),
+            # Small cuts under 4x stay clean.
+            (self._cronjob(successful=10, failed=3), self._cronjob(successful=4, failed=1)),
+            # Removing an explicit value within 4x of default stays clean.
+            (self._cronjob(successful=6, failed=2), self._cronjob(successful=None, failed=None)),
+            # Unchanged limits next to a label change stay clean.
+            (
+                self._cronjob(successful=10, failed=5),
+                self._cronjob(successful=10, failed=5, labels={"team": "core"}),
+            ),
+        ):
+            _, _, found = rules([before], [after])
+            self.assertNotIn("cronjob-history-limit-cut", found)
+        # Newly added CronJob stays clean.
+        _, _, found = rules([], [self._cronjob(successful=0, failed=0)])
+        self.assertNotIn("cronjob-history-limit-cut", found)
+
+
 class TestJobManualSelector(unittest.TestCase):
     def _job(self, manual=None, labels=None):
         d = {

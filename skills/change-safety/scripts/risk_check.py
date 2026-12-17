@@ -5117,6 +5117,30 @@ def _check_cronjob(F, before, after, label):
             "transitions) against downstream batch windows and traffic "
             "peaks.",
         )
+    for field, default in (
+        ("successfulJobsHistoryLimit", 3),
+        ("failedJobsHistoryLimit", 1),
+    ):
+        b_raw = _int_field(before.get("spec") or {}, field)
+        a_raw = _int_field(after.get("spec") or {}, field)
+        b_eff = default if b_raw is None else b_raw
+        a_eff = default if a_raw is None else a_raw
+        if (b_eff > 0 and a_eff == 0) or (
+            b_raw is not None and a_eff > 0 and b_eff >= 4 * a_eff
+        ):
+            before_desc = str(b_raw) if b_raw is not None else "unset (default %d)" % default
+            after_desc = str(a_raw) if a_raw is not None else "removed (defaults to %d)" % default
+            F.add(
+                "cronjob-history-limit-cut",
+                "medium",
+                label,
+                "%s spec.%s: %s -> %s" % (label, field, before_desc, after_desc),
+                "Cutting CronJob %s to %d deletes finished job pods and their "
+                "logs before anyone can debug a failing or silent run."
+                % (field, a_eff),
+                "Keep enough history (at least the Kubernetes defaults of 3 "
+                "successful / 1 failed) to inspect recent runs after a failure.",
+            )
 
 
 _FLOATING_REVISIONS = {
