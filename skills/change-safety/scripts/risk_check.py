@@ -6120,6 +6120,27 @@ def _flatten(obj, prefix="", out=None):
 def _check_resource_quota(F, before, after, label):
     if before.get("kind") != "ResourceQuota":
         return
+
+    def _selector_nonempty(sel):
+        if not isinstance(sel, dict):
+            return False
+        return bool(sel.get("matchLabels")) or bool(sel.get("matchExpressions"))
+
+    bsel = get(before, "spec", "scopeSelector")
+    asel = get(after, "spec", "scopeSelector")
+    if _selector_nonempty(bsel) and not _selector_nonempty(asel):
+        F.add(
+            "resourcequota-scope-widened",
+            "medium",
+            label,
+            "%s spec.scopeSelector emptied/removed (was %s)" % (label, _fmt(bsel)),
+            "Dropping the scopeSelector widens the quota from the scoped "
+            "slice to every pod in the namespace, so workloads it never "
+            "governed can suddenly be refused at admission.",
+            "Keep the scopeSelector on the quota, or widen the scoped "
+            "slice in its own reviewed change.",
+        )
+
     bhard = get(before, "spec", "hard", default={}) or {}
     ahard = get(after, "spec", "hard", default={}) or {}
     if not isinstance(bhard, dict) or not isinstance(ahard, dict):

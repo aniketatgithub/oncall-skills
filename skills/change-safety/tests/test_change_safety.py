@@ -2291,6 +2291,81 @@ class TestResourceQuota(unittest.TestCase):
         _, _, found = rules([resource_quota()], [after])
         self.assertEqual(found, set())
 
+    def test_scope_selector_removed_flagged(self):
+        before = resource_quota()
+        before["spec"]["scopeSelector"] = {
+            "matchExpressions": [
+                {
+                    "scopeName": "PriorityClass",
+                    "operator": "In",
+                    "values": ["high"],
+                }
+            ]
+        }
+        findings, _, found = rules([before], [resource_quota()])
+        self.assertEqual(found, {"resourcequota-scope-widened"})
+        matched = [
+            f for f in findings.items if f["rule"] == "resourcequota-scope-widened"
+        ]
+        self.assertEqual(matched[0]["severity"], "medium")
+        evidence = " ".join(str(f) for f in findings.items)
+        self.assertIn("team-quota", evidence)
+        self.assertIn("PriorityClass", evidence)
+
+    def test_scope_selector_emptied_or_match_labels_removed_flagged(self):
+        expr = [{"scopeName": "PriorityClass", "operator": "In", "values": ["high"]}]
+        expr_before = resource_quota()
+        expr_before["spec"]["scopeSelector"] = {"matchExpressions": expr}
+        labels_before = resource_quota()
+        labels_before["spec"]["scopeSelector"] = {"matchLabels": {"tier": "batch"}}
+        for after_sel in (None, {}, {"matchExpressions": []}, {"matchLabels": {}}):
+            for before in (expr_before, labels_before):
+                after = resource_quota()
+                if after_sel is not None:
+                    after["spec"]["scopeSelector"] = after_sel
+                _, _, found = rules([before], [after])
+                self.assertEqual(found, {"resourcequota-scope-widened"})
+
+    def test_scope_selector_removed_without_hard_flagged(self):
+        expr = [{"scopeName": "PriorityClass", "operator": "In", "values": ["low"]}]
+        before = {
+            "apiVersion": "v1",
+            "kind": "ResourceQuota",
+            "metadata": {"name": "scope-only", "namespace": "prod"},
+            "spec": {"scopeSelector": {"matchExpressions": expr}},
+        }
+        after = {
+            "apiVersion": "v1",
+            "kind": "ResourceQuota",
+            "metadata": {"name": "scope-only", "namespace": "prod"},
+            "spec": {},
+        }
+        findings, _, found = rules([before], [after])
+        self.assertEqual(found, {"resourcequota-scope-widened"})
+        self.assertIn("scope-only", " ".join(str(f) for f in findings.items))
+
+    def test_scope_selector_safe_controls_clean(self):
+        sel = {
+            "matchExpressions": [
+                {"scopeName": "PriorityClass", "operator": "In", "values": ["high"]}
+            ]
+        }
+        narrowed = resource_quota()
+        narrowed["spec"]["scopeSelector"] = sel
+        _, _, found = rules([resource_quota()], [narrowed])
+        self.assertEqual(found, set())
+
+        unchanged_with_label = resource_quota(
+            {"limits.cpu": "24", "requests.memory": "80Gi", "pods": "60"}
+        )
+        unchanged_with_label["metadata"]["labels"] = {"team": "payments"}
+        unchanged_with_label["spec"]["scopeSelector"] = sel
+        _, _, found = rules([narrowed], [unchanged_with_label])
+        self.assertEqual(found, set())
+
+        _, _, found = rules([], [narrowed])
+        self.assertNotIn("resourcequota-scope-widened", found)
+
 
 class TestHostNamespaces(unittest.TestCase):
     def _with_pod_field(self, field, value):

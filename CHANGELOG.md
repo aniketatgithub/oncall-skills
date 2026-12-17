@@ -11,6 +11,12 @@ measured values at each release, reproducible with
 
 ### Added
 
+- Change-safety rule `resourcequota-scope-widened` (medium; issue
+  #181): a matched ResourceQuota losing a non-empty
+  `spec.scopeSelector` (`matchExpressions` or `matchLabels`) or
+  emptying it. 264 named rules, 176/176 eval scenarios, 0/74 false
+  positives, 562 unit tests.
+
 - Change-safety rule `resourcequota-hard-cut` (medium; issue
   #175): a matched ResourceQuota `spec.hard` value cut 4x or
   more, or to zero, with quantities and plain counts handled like
