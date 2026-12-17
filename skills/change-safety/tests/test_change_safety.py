@@ -2572,6 +2572,34 @@ class TestLimitRange(unittest.TestCase):
         matched = [i for i in F.items if i["rule"] == "limitrange-entry-removed"]
         self.assertEqual(matched[0]["severity"], "high")
 
+    def test_entry_added_flagged_medium(self):
+        entries = limit_range()["spec"]["limits"] + [
+            {"type": "PersistentVolumeClaim", "max": {"storage": "10Gi"}}
+        ]
+        F, _, found = rules([limit_range()], [limit_range(entries)])
+        self.assertEqual(found, {"limitrange-entry-added"})
+        item = next(i for i in F.items if i["rule"] == "limitrange-entry-added")
+        self.assertEqual(item["severity"], "medium")
+        self.assertIn("LimitRange/prod/team-limits", item["evidence"])
+        self.assertIn("entry type=PersistentVolumeClaim added", item["evidence"])
+
+    def test_entry_added_safe_controls_clean(self):
+        # Entry removed: only the removed rule, no double-report.
+        after = limit_range([{"type": "Pod", "max": {"cpu": "4"}}])
+        _, _, found = rules([limit_range()], [after])
+        self.assertNotIn("limitrange-entry-added", found)
+        # Existing entry tuned, wholly new LimitRange, label-only change.
+        entries = limit_range()["spec"]["limits"]
+        entries[0]["max"] = {"cpu": "3", "memory": "6Gi"}
+        _, _, tuned = rules([limit_range()], [limit_range(entries)])
+        self.assertEqual(tuned, set())
+        _, _, new = rules([], [limit_range()])
+        self.assertNotIn("limitrange-entry-added", new)
+        labelled = limit_range()
+        labelled["metadata"]["labels"] = {"team": "payments"}
+        _, _, label_only = rules([limit_range()], [labelled])
+        self.assertEqual(label_only, set())
+
     def test_max_removed_and_blowup_flagged(self):
         entries = limit_range()["spec"]["limits"]
         entries[0]["max"] = {"cpu": "16"}  # 8x raise, memory ceiling gone
@@ -2735,13 +2763,13 @@ class TestLimitRange(unittest.TestCase):
         self.assertEqual(cut, {"limitrange-max-cut"})
         _, _, removed = rules([before], [self._with_max({"memory": "4Gi"})])
         self.assertEqual(removed, {"limitrange-max-removed"})
-        # Wholly new entry type stays clean.
+        # Wholly new entry type: only limitrange-entry-added (#201).
         with_pvc = limit_range(
             limit_range()["spec"]["limits"]
             + [{"type": "PersistentVolumeClaim", "max": {"storage": "10Gi"}}]
         )
         _, _, new_entry = rules([limit_range()], [with_pvc])
-        self.assertEqual(new_entry, set())
+        self.assertEqual(new_entry, {"limitrange-entry-added"})
         # Wholly new LimitRange stays clean.
         _, _, new_lr = rules([], [limit_range()])
         self.assertNotIn("limitrange-max-added", new_lr)
@@ -2784,13 +2812,13 @@ class TestLimitRange(unittest.TestCase):
         # Removing the ratio only fires limitrange-ratio-raised.
         _, _, removed = rules([before], [self._with_ratio(None)])
         self.assertEqual(removed, {"limitrange-ratio-raised"})
-        # Wholly new entry type stays clean.
+        # Wholly new entry type: only limitrange-entry-added (#201).
         with_pvc = limit_range(
             limit_range()["spec"]["limits"]
             + [{"type": "PersistentVolumeClaim", "max": {"storage": "10Gi"}}]
         )
         _, _, new_entry = rules([limit_range()], [with_pvc])
-        self.assertEqual(new_entry, set())
+        self.assertEqual(new_entry, {"limitrange-entry-added"})
         # Wholly new LimitRange stays clean.
         _, _, new_lr = rules([], [self._with_ratio({"cpu": 2})])
         self.assertNotIn("limitrange-ratio-cut", new_lr)
@@ -2832,7 +2860,7 @@ class TestLimitRange(unittest.TestCase):
         self.assertEqual(small_lower, set())
         _, _, removed = rules([before], [self._with_ratio(None)])
         self.assertEqual(removed, {"limitrange-ratio-raised"})
-        # Wholly new entry type stays clean.
+        # Wholly new entry type: only limitrange-entry-added (#201).
         with_pvc = limit_range(
             limit_range()["spec"]["limits"]
             + [
@@ -2844,7 +2872,7 @@ class TestLimitRange(unittest.TestCase):
             ]
         )
         _, _, new_entry = rules([limit_range()], [with_pvc])
-        self.assertEqual(new_entry, set())
+        self.assertEqual(new_entry, {"limitrange-entry-added"})
         # Wholly new LimitRange stays clean.
         _, _, new_lr = rules([], [self._with_ratio({"cpu": 2})])
         self.assertNotIn("limitrange-ratio-added", new_lr)
@@ -2898,13 +2926,13 @@ class TestLimitRange(unittest.TestCase):
         del entries[0]["default"]
         _, _, removed = rules([limit_range()], [limit_range(entries)])
         self.assertEqual(removed, {"limitrange-default-removed"})
-        # Wholly new entry type stays clean.
+        # Wholly new entry type: only limitrange-entry-added (#201).
         with_pvc = limit_range(
             limit_range()["spec"]["limits"]
             + [{"type": "PersistentVolumeClaim", "max": {"storage": "10Gi"}}]
         )
         _, _, new_entry = rules([limit_range()], [with_pvc])
-        self.assertEqual(new_entry, set())
+        self.assertEqual(new_entry, {"limitrange-entry-added"})
         # Wholly new LimitRange stays clean.
         _, _, new_lr = rules([], [limit_range()])
         self.assertNotIn("limitrange-default-cut", new_lr)
@@ -2958,13 +2986,13 @@ class TestLimitRange(unittest.TestCase):
         del entries[0]["default"]
         _, _, removed = rules([limit_range()], [limit_range(entries)])
         self.assertEqual(removed, {"limitrange-default-removed"})
-        # Wholly new entry type stays clean.
+        # Wholly new entry type: only limitrange-entry-added (#201).
         with_pvc = limit_range(
             limit_range()["spec"]["limits"]
             + [{"type": "PersistentVolumeClaim", "default": {"storage": "1Gi"}}]
         )
         _, _, new_entry = rules([limit_range()], [with_pvc])
-        self.assertEqual(new_entry, set())
+        self.assertEqual(new_entry, {"limitrange-entry-added"})
         # Wholly new LimitRange stays clean.
         _, _, new_lr = rules([], [limit_range()])
         self.assertNotIn("limitrange-default-added", new_lr)
