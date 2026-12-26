@@ -10080,6 +10080,140 @@ class TestGRPCRouteBackendChange(unittest.TestCase):
         self.assertNotIn("grpcroute-backend-change", found)
 
 
+class TestReferenceGrantWidened(unittest.TestCase):
+    RULE = "referencegrant-widened"
+
+    def _grant(self, from_entries=None, to_entries=None, labels=None):
+        res = {
+            "apiVersion": "gateway.networking.k8s.io/v1beta1",
+            "kind": "ReferenceGrant",
+            "metadata": {"name": "allow-api", "namespace": "prod"},
+            "spec": {
+                "from": from_entries
+                if from_entries is not None
+                else [
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "namespace": "frontend",
+                    }
+                ],
+                "to": to_entries
+                if to_entries is not None
+                else [{"group": "", "kind": "Secret", "name": "tls-cert"}],
+            },
+        }
+        if labels is not None:
+            res["metadata"]["labels"] = labels
+        return res
+
+    def test_widening_flagged(self):
+        base = self._grant()
+        cases = (
+            # spec.from gains a namespace / kind; namespace retargeted.
+            self._grant(
+                from_entries=[
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "namespace": "frontend",
+                    },
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "namespace": "partner",
+                    },
+                ]
+            ),
+            self._grant(
+                from_entries=[
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "GRPCRoute",
+                        "namespace": "frontend",
+                    }
+                ]
+            ),
+            self._grant(
+                from_entries=[
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "namespace": "partner",
+                    }
+                ]
+            ),
+            # spec.to gains a kind; name dropped (all Secrets) or changed.
+            self._grant(
+                to_entries=[
+                    {"group": "", "kind": "Secret", "name": "tls-cert"},
+                    {"group": "", "kind": "Service"},
+                ]
+            ),
+            self._grant(to_entries=[{"group": "", "kind": "Secret"}]),
+            self._grant(
+                to_entries=[{"group": "", "kind": "Secret", "name": "other"}]
+            ),
+        )
+        for after in cases:
+            with self.subTest(after=after):
+                F, _, found = rules([base], [after])
+                self.assertIn(self.RULE, found)
+                item = next(i for i in F.items if i["rule"] == self.RULE)
+                self.assertEqual(item["severity"], "medium")
+                self.assertEqual(item["resource"], "ReferenceGrant/prod/allow-api")
+                self.assertTrue(
+                    "spec.from" in item["evidence"]
+                    or "spec.to" in item["evidence"]
+                )
+
+    def test_safe_controls_clean(self):
+        base = self._grant(
+            from_entries=[
+                {
+                    "group": "gateway.networking.k8s.io",
+                    "kind": "HTTPRoute",
+                    "namespace": "frontend",
+                },
+                {
+                    "group": "gateway.networking.k8s.io",
+                    "kind": "HTTPRoute",
+                    "namespace": "partner",
+                },
+            ],
+            to_entries=[
+                {"group": "", "kind": "Secret", "name": "tls-cert"},
+                {"group": "", "kind": "Service"},
+            ],
+        )
+        labelled = self._grant(
+            from_entries=base["spec"]["from"],
+            to_entries=base["spec"]["to"],
+            labels={"team": "platform"},
+        )
+        reordered = self._grant(
+            from_entries=list(reversed(base["spec"]["from"])),
+            to_entries=list(reversed(base["spec"]["to"])),
+        )
+        for after in (
+            self._grant(),  # narrowing: entries removed on both sides
+            labelled,  # label-only
+            reordered,
+            base,  # unchanged
+        ):
+            with self.subTest(after=after):
+                _, _, found = rules([base], [after])
+                self.assertNotIn(self.RULE, found)
+        # Pinning a to.name narrows an all-names grant.
+        _, _, found = rules(
+            [self._grant(to_entries=[{"group": "", "kind": "Secret"}])],
+            [self._grant()],
+        )
+        self.assertNotIn(self.RULE, found)
+        _, _, added = rules([], [base])
+        self.assertNotIn(self.RULE, added)
+
+
 class TestNodeNamePinning(unittest.TestCase):
     def _workload(self, node_name=None, labels=None, kind="Deployment"):
         pod = {"containers": [{"name": "web", "image": "app:1.0.0"}]}

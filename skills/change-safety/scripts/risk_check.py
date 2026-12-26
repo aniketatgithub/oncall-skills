@@ -4225,6 +4225,64 @@ def _check_grpcroute(F, before, after, label):
         )
 
 
+def _referencegrant_entries(doc, side):
+    entries = []
+    for entry in get(doc, "spec", side) or []:
+        if not isinstance(entry, dict):
+            continue
+        entries.append(
+            (
+                str(entry.get("group") or ""),
+                str(entry.get("kind") or ""),
+                str(entry.get("namespace") or entry.get("name") or ""),
+            )
+        )
+    return entries
+
+
+def _check_referencegrant(F, before, after, label):
+    if before.get("kind") != "ReferenceGrant":
+        return
+    gained = []
+    for side in ("from", "to"):
+        b_entries = _referencegrant_entries(before, side)
+        for entry in _referencegrant_entries(after, side):
+            # A `to` entry without a name covers every object of its
+            # group/kind, so pinning a name narrows and stays clean;
+            # dropping the name widens and is not covered.
+            covered = any(
+                b[:2] == entry[:2]
+                and (b[2] == entry[2] or (side == "to" and not b[2]))
+                for b in b_entries
+            )
+            if not covered and (side, entry) not in gained:
+                gained.append((side, entry))
+    if gained:
+        evidence = "; ".join(
+            "spec.%s gains %s/%s %s"
+            % (
+                side,
+                group or "core",
+                kind,
+                ("namespace " + name)
+                if side == "from"
+                else ("name " + name if name else "(all names)"),
+            )
+            for side, (group, kind, name) in gained
+        )
+        F.add(
+            "referencegrant-widened",
+            "medium",
+            label,
+            "%s %s" % (label, evidence),
+            "ReferenceGrant widened: other namespaces gain cross-namespace "
+            "access to Secrets/Services that was previously denied, with no "
+            "workload manifest change.",
+            "Confirm every newly granted namespace, group, and kind needs "
+            "access to the target, or keep the grant as it was.",
+        )
+
+
 def _check_ingress(F, before, after, label):
     if before.get("kind") != "Ingress":
         return
@@ -8035,6 +8093,7 @@ def compare_pair(F, before, after):
     _check_ingress(F, before, after, label)
     _check_httproute(F, before, after, label)
     _check_grpcroute(F, before, after, label)
+    _check_referencegrant(F, before, after, label)
     _check_config_data(F, before, after, label)
     _check_pdb(F, before, after, label)
     _check_hpa(F, before, after, label)
