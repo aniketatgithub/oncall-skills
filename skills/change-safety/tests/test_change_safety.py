@@ -10080,6 +10080,74 @@ class TestGRPCRouteBackendChange(unittest.TestCase):
         self.assertNotIn("grpcroute-backend-change", found)
 
 
+class TestTLSRouteBackendChange(unittest.TestCase):
+    def _route(self, backend_refs, labels=None, kind="TLSRoute"):
+        res = {
+            "apiVersion": "gateway.networking.k8s.io/v1alpha2",
+            "kind": kind,
+            "metadata": {"name": "tls", "namespace": "prod"},
+            "spec": {
+                "hostnames": ["db.example.test"],
+                "rules": [{"backendRefs": backend_refs}],
+            },
+        }
+        if labels is not None:
+            res["metadata"]["labels"] = labels
+        return res
+
+    def test_backend_ref_changes_flagged(self):
+        base = self._route([{"name": "db-v1", "port": 443}])
+        cases = (
+            self._route([{"name": "db-v2", "port": 443}]),
+            self._route([{"name": "db-v1", "namespace": "canary", "port": 443}]),
+            self._route([{"name": "db-v1", "port": 8443}]),
+            self._route(
+                [
+                    {"name": "db-v1", "port": 443},
+                    {"name": "db-v2", "port": 443},
+                ]
+            ),
+            self._route([]),
+        )
+        for after in cases:
+            with self.subTest(after=after):
+                F, _, found = rules([base], [after])
+                self.assertIn("tlsroute-backend-change", found)
+                self.assertNotIn("httproute-backend-change", found)
+                self.assertNotIn("grpcroute-backend-change", found)
+                item = next(
+                    i for i in F.items if i["rule"] == "tlsroute-backend-change"
+                )
+                self.assertEqual(item["severity"], "high")
+                self.assertEqual(item["resource"], "TLSRoute/prod/tls")
+                self.assertIn("backendRefs", item["evidence"])
+
+    def test_safe_controls_clean(self):
+        base = self._route([{"name": "db-v1", "port": 443}])
+        for after in (
+            self._route([{"name": "db-v1", "port": 443}], labels={"tier": "edge"}),
+            self._route([{"name": "db-v1", "port": 443, "weight": 50}]),
+            self._route([{"name": "db-v1", "port": 443}]),
+        ):
+            with self.subTest(after=after):
+                _, _, found = rules([base], [after])
+                self.assertNotIn("tlsroute-backend-change", found)
+        _, _, added = rules([], [base])
+        self.assertNotIn("tlsroute-backend-change", added)
+
+    def test_other_route_kinds_do_not_fire_tls_rule(self):
+        for kind, rule in (
+            ("HTTPRoute", "httproute-backend-change"),
+            ("GRPCRoute", "grpcroute-backend-change"),
+        ):
+            with self.subTest(kind=kind):
+                before = self._route([{"name": "web-v1", "port": 80}], kind=kind)
+                after = self._route([{"name": "web-v2", "port": 80}], kind=kind)
+                _, _, found = rules([before], [after])
+                self.assertIn(rule, found)
+                self.assertNotIn("tlsroute-backend-change", found)
+
+
 class TestNodeNamePinning(unittest.TestCase):
     def _workload(self, node_name=None, labels=None, kind="Deployment"):
         pod = {"containers": [{"name": "web", "image": "app:1.0.0"}]}
