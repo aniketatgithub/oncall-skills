@@ -4242,6 +4242,281 @@ def _httproute_timeout_changes(before, after):
     return changes
 
 
+def _httproute_match_item_counts(items, case_insensitive=False):
+    counts = {}
+    labels = {}
+    if not isinstance(items, list):
+        return counts, labels
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and name.strip():
+            disp = name.strip()
+            key = disp.lower() if case_insensitive else disp
+        else:
+            disp = _fmt(item)
+            key = json.dumps(item, sort_keys=True)
+        counts[key] = counts.get(key, 0) + 1
+        labels.setdefault(key, disp)
+    return counts, labels
+
+
+def _httproute_match_item_spec_counts(items, case_insensitive=False):
+    counts = {}
+    if not isinstance(items, list):
+        return counts
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        norm = dict(item)
+        if norm.get("type") in (None, ""):
+            norm["type"] = "Exact"
+        name = norm.get("name")
+        if isinstance(name, str):
+            stripped = name.strip()
+            norm["name"] = stripped.lower() if case_insensitive else stripped
+        key = json.dumps(norm, sort_keys=True)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _fmt_httproute_path(path):
+    if isinstance(path, dict):
+        typ = path.get("type")
+        val = path.get("value")
+        if typ and val:
+            return "%s:%s" % (typ, val)
+        if val:
+            return str(val)
+        if typ:
+            return str(typ)
+    return _fmt(path)
+
+
+def _fmt_httproute_match(match):
+    parts = []
+    path = match.get("path")
+    if isinstance(path, dict) and path:
+        parts.append("path=%s" % _fmt_httproute_path(path))
+    elif path not in (None, {}, ""):
+        parts.append("path=%s" % _fmt(path))
+    method = match.get("method")
+    if isinstance(method, str) and method.strip():
+        parts.append("method=%s" % method.strip())
+    for field in ("headers", "queryParams"):
+        items = match.get(field)
+        if isinstance(items, list) and items:
+            names = [
+                str(i.get("name") or _fmt(i)) for i in items if isinstance(i, dict)
+            ]
+            if names:
+                parts.append("%s=[%s]" % (field, ", ".join(names)))
+    return "{" + ", ".join(parts) + "}" if parts else "{}"
+
+
+def _httproute_match_preserves_all(b_match, a_match):
+    b_path = b_match.get("path")
+    if isinstance(b_path, dict) and b_path:
+        a_path = a_match.get("path")
+        if not isinstance(a_path, dict) or not a_path:
+            return False
+        b_type = b_path.get("type") or "PathPrefix"
+        a_type = a_path.get("type") or "PathPrefix"
+        b_val = b_path.get("value") or "/"
+        a_val = a_path.get("value") or "/"
+        if b_val != a_val:
+            return False
+        if b_type != a_type and not (b_type == "PathPrefix" and a_type == "Exact"):
+            return False
+    elif b_path not in (None, {}, ""):
+        if a_match.get("path") != b_path:
+            return False
+    b_method = b_match.get("method")
+    if isinstance(b_method, str) and b_method.strip():
+        a_method = a_match.get("method")
+        if not isinstance(a_method, str) or a_method.strip() != b_method.strip():
+            return False
+    elif b_method not in (None, ""):
+        if a_match.get("method") != b_method:
+            return False
+    for field, ci in (("headers", True), ("queryParams", False)):
+        b_counts = _httproute_match_item_spec_counts(b_match.get(field), ci)
+        a_counts = _httproute_match_item_spec_counts(a_match.get(field), ci)
+        if any(a_counts.get(k, 0) < n for k, n in b_counts.items()):
+            return False
+    return True
+
+
+def _httproute_match_overlap(b_match, a_match):
+    score = 0
+    b_path = b_match.get("path")
+    a_path = a_match.get("path")
+    if isinstance(b_path, dict) and isinstance(a_path, dict):
+        if (b_path.get("value") or "/") == (a_path.get("value") or "/") and (
+            b_path.get("value") or a_path.get("value")
+        ):
+            score += 2
+    b_method = b_match.get("method")
+    a_method = a_match.get("method")
+    if (
+        isinstance(b_method, str)
+        and isinstance(a_method, str)
+        and b_method.strip()
+        and b_method.strip() == a_method.strip()
+    ):
+        score += 2
+    for field, ci in (("headers", True), ("queryParams", False)):
+        b_counts, _ = _httproute_match_item_counts(b_match.get(field), ci)
+        a_counts, _ = _httproute_match_item_counts(a_match.get(field), ci)
+        score += sum(min(n, a_counts.get(k, 0)) for k, n in b_counts.items())
+    return score
+
+
+def _httproute_match_removed_constraints(b_match, a_match):
+    lost = []
+    b_path = b_match.get("path")
+    a_path = a_match.get("path")
+    if isinstance(b_path, dict) and b_path:
+        if not isinstance(a_path, dict) or not a_path:
+            lost.append("path (%s)" % _fmt_httproute_path(b_path))
+        else:
+            b_val = b_path.get("value")
+            a_val = a_path.get("value")
+            if (
+                isinstance(b_val, str)
+                and b_val
+                and not (isinstance(a_val, str) and a_val)
+            ):
+                lost.append("path.value (%s)" % b_val)
+            b_type = b_path.get("type")
+            a_type = a_path.get("type") or "PathPrefix"
+            if b_type in ("Exact", "RegularExpression") and a_type == "PathPrefix":
+                lost.append("path.type (%s)" % b_type)
+    elif b_path not in (None, {}, "") and a_path in (None, {}, ""):
+        lost.append("path (%s)" % _fmt(b_path))
+    for field, ci in (("headers", True), ("queryParams", False)):
+        b_counts, b_labels = _httproute_match_item_counts(b_match.get(field), ci)
+        a_counts, _ = _httproute_match_item_counts(a_match.get(field), ci)
+        removed = sorted(
+            b_labels[k] for k, n in b_counts.items() if a_counts.get(k, 0) < n
+        )
+        if removed:
+            lost.append("%s (%s)" % (field, ", ".join(removed)))
+    b_method = b_match.get("method")
+    a_method = a_match.get("method")
+    b_set = isinstance(b_method, str) and bool(b_method.strip())
+    a_set = isinstance(a_method, str) and bool(a_method.strip())
+    if b_set and not a_set:
+        lost.append("method (%s)" % b_method.strip())
+    return lost
+
+
+def _httproute_matches_changes(before, after):
+    b_rules = get(before, "spec", "rules") or []
+    a_rules = get(after, "spec", "rules") or []
+    if not isinstance(b_rules, list) or not isinstance(a_rules, list):
+        return []
+    changes = []
+    for idx, b_rule in enumerate(b_rules):
+        if idx >= len(a_rules):
+            break
+        a_rule = a_rules[idx]
+        if not isinstance(b_rule, dict) or not isinstance(a_rule, dict):
+            continue
+        raw_b = b_rule.get("matches")
+        if not isinstance(raw_b, list):
+            continue
+        b_matches = [(i, m) for i, m in enumerate(raw_b) if isinstance(m, dict)]
+        if not b_matches:
+            continue
+        raw_a = a_rule.get("matches")
+        a_matches = (
+            [(i, m) for i, m in enumerate(raw_a) if isinstance(m, dict)]
+            if isinstance(raw_a, list)
+            else []
+        )
+        if not a_matches:
+            for b_idx, b_match in b_matches:
+                changes.append(
+                    "rules[%d].matches[%d] removed (%s)"
+                    % (idx, b_idx, _fmt_httproute_match(b_match))
+                )
+            continue
+
+        # Pass 1: exact canonical matches (order-insensitive, multiset-safe).
+        used_a = set()
+        rem_b = []
+        a_by_key = {}
+        for a_pos, (_, a_match) in enumerate(a_matches):
+            key = json.dumps(a_match, sort_keys=True)
+            a_by_key.setdefault(key, []).append(a_pos)
+        for b_idx, b_match in b_matches:
+            key = json.dumps(b_match, sort_keys=True)
+            candidates = a_by_key.get(key) or []
+            matched = next((p for p in candidates if p not in used_a), None)
+            if matched is not None:
+                used_a.add(matched)
+            else:
+                rem_b.append((b_idx, b_match))
+
+        # Pass 2: entries that kept every constraint (e.g., new constraints added).
+        still_unmatched_b = []
+        for b_idx, b_match in rem_b:
+            matched = next(
+                (
+                    a_pos
+                    for a_pos, (_, a_match) in enumerate(a_matches)
+                    if a_pos not in used_a
+                    and _httproute_match_preserves_all(b_match, a_match)
+                ),
+                None,
+            )
+            if matched is not None:
+                used_a.add(matched)
+            else:
+                still_unmatched_b.append((b_idx, b_match))
+
+        # Pass 3: pair remaining entries by shared constraints (or empty match)
+        # so constraint removals name the specific dropped fields.
+        rem_a = [
+            (a_pos, a_match)
+            for a_pos, (_, a_match) in enumerate(a_matches)
+            if a_pos not in used_a
+        ]
+        paired_b = {}
+        scored_pairs = []
+        for b_idx, b_match in still_unmatched_b:
+            for a_pos, a_match in rem_a:
+                score = _httproute_match_overlap(b_match, a_match)
+                if score > 0 or (
+                    not a_match and len(still_unmatched_b) == 1 and len(rem_a) == 1
+                ):
+                    scored_pairs.append((-score, b_idx, a_pos, b_match, a_match))
+        scored_pairs.sort(key=lambda t: (t[0], t[1], t[2]))
+        paired_a = set()
+        for _, b_idx, a_pos, b_match, a_match in scored_pairs:
+            if b_idx in paired_b or a_pos in paired_a:
+                continue
+            paired_b[b_idx] = (b_match, a_match)
+            paired_a.add(a_pos)
+
+        for b_idx, b_match in still_unmatched_b:
+            if b_idx in paired_b:
+                _, a_match = paired_b[b_idx]
+                lost = _httproute_match_removed_constraints(b_match, a_match)
+                if lost:
+                    changes.append(
+                        "rules[%d].matches[%d] lost %s" % (idx, b_idx, ", ".join(lost))
+                    )
+            else:
+                changes.append(
+                    "rules[%d].matches[%d] removed (%s)"
+                    % (idx, b_idx, _fmt_httproute_match(b_match))
+                )
+    return changes
+
+
 def _check_route_hostnames(F, before, after, label):
     if before.get("kind") not in ("HTTPRoute", "GRPCRoute"):
         return
@@ -4293,6 +4568,19 @@ def _check_httproute(F, before, after, label):
             "much longer than the route was tuned for.",
             "Confirm callers, connection pools, and upstream budgets can "
             "tolerate the longer or unbounded timeout before rolling out.",
+        )
+    matches_changes = _httproute_matches_changes(before, after)
+    if matches_changes:
+        F.add(
+            "httproute-matches-widened",
+            "high",
+            label,
+            "%s spec.rules matches: %s" % (label, "; ".join(matches_changes)),
+            "HTTPRoute rule lost a match entry or constraint, silently "
+            "broadening which requests this rule serves and risking traffic "
+            "intended for another rule or backend.",
+            "Confirm the broader request matching is intended and verify "
+            "routing precedence across all rules before rolling out.",
         )
 
 
