@@ -125,7 +125,7 @@ python3 tools/validate_oncall.py path/to/ONCALL.md
 
 **Does it act on production?** No. Every check is read-only and local. It reads files or JSON facts you give it and prints a verdict. It never rolls back, silences an alert, or pushes config. High/critical findings stop for human approval by design.
 
-**A clean check means the change is safe?** No. It means none of the 200 known-danger patterns fired. The eval scenarios are ones we wrote. That makes them a floor test, and they do not prove coverage of unseen change shapes. Canary and a human read still apply; the known gaps are listed in [evals/EVALS.md](evals/EVALS.md).
+**A clean check means the change is safe?** No. It means none of the 331 known-danger patterns fired. The eval scenarios are ones we wrote. That makes them a floor test, and they do not prove coverage of unseen change shapes. Canary and a human read still apply; the known gaps are listed in [evals/EVALS.md](evals/EVALS.md).
 
 **Do I need Kubernetes?** Only `change-safety` speaks manifests, and it also reads plan text (destructive DDL, Terraform destroys) and app-config diffs. The other skills take JSON facts about an alert, a deploy window, an error budget, with no cluster access, no credentials.
 
@@ -137,7 +137,7 @@ python3 tools/validate_oncall.py path/to/ONCALL.md
 
 ## Evals
 
-[evals/](evals/) holds the methodology, 89 change-safety scenarios, 9 agent-behavior rubrics (guided-vs-unguided harness ready, runs not yet published; see evals/AGENT-BEHAVIOR.md), and the runner; [EVALS.md](evals/EVALS.md) publishes results and known gaps.
+[evals/](evals/) holds the methodology, 231 change-safety scenarios, 9 agent-behavior rubrics (guided-vs-unguided harness ready, runs not yet published; see evals/AGENT-BEHAVIOR.md), and the runner; [EVALS.md](evals/EVALS.md) publishes results and known gaps.
 
 ## Contributing
 
