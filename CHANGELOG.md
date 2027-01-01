@@ -151,6 +151,18 @@ measured values at each release, reproducible with
   stays clean). Eval scenarios CS228 (danger) and CS229
   (safe control). 329 named rules, 229/229 eval scenarios,
   0/100 false positives, 690 unit tests.
+- Change-safety rules `httproute-hostnames-change` (high,
+  issue #257, PR #258 by Michelle632: an HTTPRoute/GRPCRoute
+  drops or renames a `spec.hostnames` entry, or the whole list,
+  so that host stops matching or matching broadens to all
+  listener hosts; additions and reordering stay clean) and
+  `route-parentrefs-change` (high, issue #256, PR #259 by
+  Michelle632: an HTTPRoute/GRPCRoute/TLSRoute/TCPRoute/UDPRoute
+  loses or changes a `spec.parentRefs` entry, moving traffic to
+  another Gateway or listener; adding parents and writing out
+  implicit defaults stay clean). Eval scenarios CS230 (danger)
+  and CS231 (safe control). 331 named rules, 231/231 eval
+  scenarios, 0/101 false positives, 694 unit tests.
 
 ## [0.5.2] - 2026-12-19
 

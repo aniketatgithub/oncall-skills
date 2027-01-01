@@ -1,34 +1,34 @@
 {
   "eval_type": "deterministic-check",
-  "generated_at": "2026-12-31T01:37:30Z",
+  "generated_at": "2027-01-01T01:34:04Z",
   "checker": "skills/change-safety/scripts/risk_check.py",
   "checker_present": true,
   "status": "measured",
   "summary": {
-    "scenarios_total": 229,
-    "scenarios_ran": 229,
+    "scenarios_total": 231,
+    "scenarios_ran": 231,
     "scenarios_pending": 0,
     "scenarios_error": 0,
-    "danger_scenarios_ran": 129,
-    "safe_scenarios_ran": 100,
+    "danger_scenarios_ran": 130,
+    "safe_scenarios_ran": 101,
     "core": {
       "expected_findings_total": 15,
       "expected_findings_detected": 15,
       "detection_rate": 1.0
     },
     "stretch": {
-      "expected_findings_total": 253,
-      "expected_findings_detected": 253,
+      "expected_findings_total": 255,
+      "expected_findings_detected": 255,
       "detection_rate": 1.0
     },
     "all_danger": {
-      "expected_findings_total": 268,
-      "expected_findings_detected": 268,
+      "expected_findings_total": 270,
+      "expected_findings_detected": 270,
       "detection_rate": 1.0
     },
     "safe_scenarios_with_false_positives": 0,
     "false_positive_rate": 0.0,
-    "scenarios_passed": 229,
+    "scenarios_passed": 231,
     "scenarios_failed": 0
   },
   "results": [
@@ -3104,6 +3104,45 @@
       "kind": "safe",
       "scope": "core",
       "category": "cascading-failure",
+      "status": "pass",
+      "risk_level": "low",
+      "risk_level_ok": true,
+      "detected": [],
+      "missed": [],
+      "false_positives": [],
+      "unmatched_findings": [],
+      "findings_count": 0
+    },
+    {
+      "id": "CS230",
+      "title": "HTTPRoute hostname removed and parentRefs repointed to another Gateway",
+      "kind": "danger",
+      "scope": "stretch",
+      "category": "gateway",
+      "status": "pass",
+      "risk_level": "high",
+      "risk_level_ok": true,
+      "detected": [
+        {
+          "expected_id": "httproute-hostnames-change",
+          "matched_finding": "httproute-hostnames-change"
+        },
+        {
+          "expected_id": "route-parentrefs-change",
+          "matched_finding": "route-parentrefs-change"
+        }
+      ],
+      "missed": [],
+      "false_positives": [],
+      "unmatched_findings": [],
+      "findings_count": 2
+    },
+    {
+      "id": "CS231",
+      "title": "Safe: HTTPRoute hostname and parent added, defaults written out",
+      "kind": "safe",
+      "scope": "stretch",
+      "category": "safe-control",
       "status": "pass",
       "risk_level": "low",
       "risk_level_ok": true,

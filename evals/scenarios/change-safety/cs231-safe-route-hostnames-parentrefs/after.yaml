@@ -1,0 +1,24 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+  namespace: prod
+  labels:
+    team: platform
+spec:
+  parentRefs:
+    - name: edge
+      namespace: prod
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      sectionName: https
+    - name: edge-backup
+      sectionName: https
+  hostnames:
+    - api-alt.example.com
+    - api.example.com
+    - api-v2.example.com
+  rules:
+    - backendRefs:
+        - name: api-v1
+          port: 8080
