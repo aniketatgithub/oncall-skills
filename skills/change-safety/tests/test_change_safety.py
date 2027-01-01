@@ -10718,6 +10718,62 @@ class TestGatewayListenerChanged(unittest.TestCase):
         self.assertNotIn(self.RULE, found)
 
 
+class TestRouteParentRefs(unittest.TestCase):
+    RULE = "route-parentrefs-change"
+    KINDS = ("HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute", "UDPRoute")
+
+    def _route(self, kind, *refs):
+        return {
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": kind,
+            "metadata": {"name": "api", "namespace": "apps"},
+            "spec": {"parentRefs": list(refs)} if refs else {},
+        }
+
+    def test_changed_parent(self):
+        ref = {"name": "edge", "sectionName": "public"}
+        for kind in self.KINDS:
+            base = self._route(kind, ref)
+            for change in (
+                {"name": "next"},
+                {"sectionName": "private"},
+                {"namespace": "other"},
+                {"port": 443},
+                {"group": ""},
+                {"kind": "Service"},
+            ):
+                with self.subTest(kind=kind, change=change):
+                    after = self._route(kind, {**ref, **change})
+                    F, _, _ = rules([base], [after])
+                    (item,) = [i for i in F.items if i["rule"] == self.RULE]
+                    self.assertIn("edge", item["evidence"])
+                    self.assertIn(
+                        str(next(iter(change.values()))) or "''", item["evidence"]
+                    )
+            self.assertIn(self.RULE, rules([base], [self._route(kind)])[2])
+
+    def test_safe_changes(self):
+        a, b = {"name": "edge"}, {"name": "internal"}
+        for kind in self.KINDS:
+            base = self._route(kind, a)
+            labeled = self._route(kind, a)
+            labeled["metadata"]["labels"] = {"team": "test"}
+            explicit = dict(
+                a, namespace="apps", group="gateway.networking.k8s.io", kind="Gateway"
+            )
+            for after in (
+                base,
+                labeled,
+                self._route(kind, explicit),
+                self._route(kind, b, a),
+            ):
+                self.assertNotIn(self.RULE, rules([base], [after])[2])
+            self.assertNotIn(self.RULE, rules([], [base])[2])
+        self.assertNotIn(
+            self.RULE, rules([self._route("Other", a)], [self._route("Other")])[2]
+        )
+
+
 class TestListenerSetListenerChanged(unittest.TestCase):
     RULE = "listenerset-listener-changed"
 

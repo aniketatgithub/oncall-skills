@@ -4593,6 +4593,43 @@ def _check_gateway_listeners(F, before, after, label):
         )
 
 
+def _route_parents(doc):
+    return {
+        (
+            ref.get("group", "gateway.networking.k8s.io"),
+            ref.get("kind", "Gateway"),
+            ref.get("namespace") or res_id(doc)[1],
+            ref["name"],
+            ref.get("sectionName", ""),
+            str(ref.get("port", "")),
+        )
+        for ref in get(doc, "spec", "parentRefs") or []
+        if isinstance(ref, dict) and ref.get("name")
+    }
+
+
+def _check_route_parents(F, before, after, label):
+    if before.get("kind") not in (
+        "HTTPRoute",
+        "GRPCRoute",
+        "TLSRoute",
+        "TCPRoute",
+        "UDPRoute",
+    ):
+        return
+    old = _route_parents(before)
+    new = _route_parents(after)
+    if old - new:
+        F.add(
+            "route-parentrefs-change",
+            "high",
+            label,
+            "%s spec.parentRefs: %s -> %s" % (label, sorted(old), sorted(new)),
+            "The route may stop serving traffic through its previous Gateway or listener.",
+            "Verify that the intended parents accept the route before detaching the old ones.",
+        )
+
+
 def _listenerset_parent(doc):
     """(namespace, name) of a ListenerSet's spec.parentRef, or None."""
     ref = get(doc, "spec", "parentRef")
@@ -8684,6 +8721,7 @@ def compare_pair(F, before, after):
     _check_backend_tls_targets(F, before, after, label)
     _check_gateway_allowed_routes(F, before, after, label)
     _check_gateway_listeners(F, before, after, label)
+    _check_route_parents(F, before, after, label)
     _check_listenerset_listeners(F, before, after, label)
     _check_listenerset_allowed_routes(F, before, after, label)
     _check_gateway_class(F, before, after, label)
