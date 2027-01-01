@@ -4242,6 +4242,24 @@ def _httproute_timeout_changes(before, after):
     return changes
 
 
+def _check_route_hostnames(F, before, after, label):
+    if before.get("kind") not in ("HTTPRoute", "GRPCRoute"):
+        return
+    old = (before.get("spec") or {}).get("hostnames") or []
+    new = (after.get("spec") or {}).get("hostnames") or []
+    removed = sorted(set(old) - set(new))
+    if removed:
+        F.add(
+            "httproute-hostnames-change",
+            "high",
+            label,
+            "%s spec.hostnames removed: %s" % (label, removed),
+            "Removing hostnames can stop requests matching this route. "
+            "Removing the entire list broadens matching to all listener hosts.",
+            "Verify the intended host coverage and test routing for each removed hostname.",
+        )
+
+
 def _check_httproute(F, before, after, label):
     if before.get("kind") != "HTTPRoute":
         return
@@ -8655,6 +8673,7 @@ def compare_pair(F, before, after):
     _check_service(F, before, after, label)
     _check_service_readiness(F, before, after, label)
     _check_ingress(F, before, after, label)
+    _check_route_hostnames(F, before, after, label)
     _check_httproute(F, before, after, label)
     _check_grpcroute(F, before, after, label)
     _check_tlsroute(F, before, after, label)

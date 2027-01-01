@@ -9958,6 +9958,50 @@ class TestValidatingAdmissionPolicyBindingDenyRemoved(unittest.TestCase):
         self.assertNotIn(self.RULE, added)
 
 
+class TestRouteHostnamesChange(unittest.TestCase):
+    RULE = "httproute-hostnames-change"
+
+    def _route(self, kind, hosts=None):
+        return {
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": kind,
+            "metadata": {"name": "api"},
+            "spec": {"hostnames": hosts} if hosts is not None else {},
+        }
+
+    def test_removed_hosts(self):
+        a, b = "a.example.com", "b.example.com"
+        for kind in ("HTTPRoute", "GRPCRoute"):
+            for hosts in ([b], [b, "c.example.com"], None):
+                with self.subTest(kind=kind, hosts=hosts):
+                    F, _, _ = rules(
+                        [self._route(kind, [a, b])], [self._route(kind, hosts)]
+                    )
+                    (item,) = [i for i in F.items if i["rule"] == self.RULE]
+                    self.assertEqual(item["severity"], "high")
+                    self.assertIn(a, item["evidence"])
+                    self.assertEqual(b in item["evidence"], hosts is None)
+
+    def test_safe_changes(self):
+        a, b = "a.example.com", "b.example.com"
+        for kind in ("HTTPRoute", "GRPCRoute"):
+            base = self._route(kind, [a, b])
+            labeled = self._route(kind, [a, b])
+            labeled["metadata"]["labels"] = {"env": "test"}
+            for after in (
+                base,
+                labeled,
+                self._route(kind, [b, a]),
+                self._route(kind, [a, b, "c.example.com"]),
+            ):
+                self.assertNotIn(self.RULE, rules([base], [after])[2])
+            self.assertNotIn(self.RULE, rules([], [base])[2])
+        self.assertNotIn(
+            self.RULE,
+            rules([self._route("TLSRoute", [a])], [self._route("TLSRoute")])[2],
+        )
+
+
 class TestHTTPRouteBackendChange(unittest.TestCase):
     def _route(self, backend_refs, labels=None):
         res = {
