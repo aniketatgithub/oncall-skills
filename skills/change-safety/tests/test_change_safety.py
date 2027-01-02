@@ -12143,7 +12143,7 @@ class TestNodeNamePinning(unittest.TestCase):
         self.assertNotIn("node-name-pinning", new_pod)
 
 
-class TestHTTPRouteFilterChange(unittest.TestCase):
+class TestRouteFilterChange(unittest.TestCase):
     def _route(self, filters=None, labels=None, kind="HTTPRoute"):
         rule = {
             "backendRefs": [{"name": "api", "port": 8080}],
@@ -12159,6 +12159,62 @@ class TestHTTPRouteFilterChange(unittest.TestCase):
         if labels is not None:
             res["metadata"]["labels"] = labels
         return res
+
+    def test_grpc_mirror_changes(self):
+        def route(**backend):
+            filters = (
+                [{"type": "RequestMirror", "requestMirror": {"backendRef": backend}}]
+                if backend
+                else []
+            )
+            return self._route(filters, kind="GRPCRoute")
+
+        target = {"name": "shadow", "namespace": "prod", "port": 8080}
+        original = route(**target)
+        for field in target:
+            changed = route(**{**target, field: 9090 if field == "port" else "other"})
+            with self.subTest(field=field):
+                self._assert_grpc_mirror(original, changed)
+        self._assert_grpc_mirror(route(), original)
+        self._assert_grpc_mirror(original, route())
+
+    def _assert_grpc_mirror(self, before, after):
+        findings, _, found = rules([before], [after])
+        self.assertNotIn("httproute-filter-change", found)
+        items = [
+            item for item in findings.items if item["rule"] == "grpcroute-filter-change"
+        ]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["severity"], "high")
+        self.assertIn("rules[0].filters RequestMirror", items[0]["evidence"])
+
+    def test_grpc_mirror_controls(self):
+        mirror = {
+            "type": "RequestMirror",
+            "requestMirror": {"backendRef": {"name": "shadow"}},
+        }
+        original = self._route([mirror], kind="GRPCRoute")
+        _, _, found = rules([], [original])
+        self.assertNotIn("grpcroute-filter-change", found)
+        for after in (
+            original,
+            self._route([mirror], labels={"env": "test"}, kind="GRPCRoute"),
+        ):
+            self.assertNotIn("grpcroute-filter-change", rules([original], [after])[2])
+        for header in ("requestHeaderModifier", "responseHeaderModifier"):
+            modifier = {
+                "type": header[0].upper() + header[1:],
+                header: {"remove": ["x-test"]},
+            }
+            after = self._route([mirror, modifier], kind="GRPCRoute")
+            self.assertNotIn("grpcroute-filter-change", rules([original], [after])[2])
+        for kind in ("HTTPRoute", "Other"):
+            found = rules([self._route(kind=kind)], [self._route([mirror], kind=kind)])[
+                2
+            ]
+            self.assertNotIn("grpcroute-filter-change", found)
+            if kind == "HTTPRoute":
+                self.assertIn("httproute-filter-change", found)
 
     def test_mirror_added_changed_or_removed_flagged(self):
         mirror_a = {
