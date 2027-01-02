@@ -10199,6 +10199,371 @@ class TestHTTPRouteTimeoutRaised(unittest.TestCase):
         self.assertNotIn(self.RULE, added)
 
 
+class TestHTTPRouteMatchesWidened(unittest.TestCase):
+    RULE = "httproute-matches-widened"
+
+    def _route(self, matches=None, labels=None, extra_rules=None, kind="HTTPRoute"):
+        rule = {"backendRefs": [{"name": "api-v1", "port": 8080}]}
+        if matches is not None:
+            rule["matches"] = matches
+        spec_rules = [rule]
+        if extra_rules:
+            spec_rules.extend(extra_rules)
+        res = {
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": kind,
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {"rules": spec_rules},
+        }
+        if labels is not None:
+            res["metadata"]["labels"] = labels
+        return res
+
+    def test_match_entry_and_constraint_removals_flagged(self):
+        full_match = {
+            "path": {"type": "PathPrefix", "value": "/api"},
+            "headers": [
+                {"type": "Exact", "name": "X-Env", "value": "prod"},
+                {"type": "Exact", "name": "X-Tier", "value": "gold"},
+            ],
+            "queryParams": [
+                {"type": "Exact", "name": "version", "value": "2"},
+                {"type": "Exact", "name": "region", "value": "us"},
+            ],
+            "method": "GET",
+        }
+        admin_match = {"path": {"type": "PathPrefix", "value": "/admin"}}
+        cases = (
+            (
+                "matches-key-removed",
+                self._route([full_match]),
+                self._route(None),
+                ("rules[0].matches[0] removed", "/api"),
+            ),
+            (
+                "matches-emptied",
+                self._route([admin_match]),
+                self._route([]),
+                ("rules[0].matches[0] removed", "/admin"),
+            ),
+            (
+                "second-entry-removed",
+                self._route([full_match, admin_match]),
+                self._route([full_match]),
+                ("rules[0].matches[1] removed", "/admin"),
+            ),
+            (
+                "first-entry-removed",
+                self._route([admin_match, full_match]),
+                self._route([full_match]),
+                ("rules[0].matches[0] removed", "/admin"),
+            ),
+            (
+                "duplicate-entry-removed",
+                self._route([admin_match, copy.deepcopy(admin_match)]),
+                self._route([admin_match]),
+                ("rules[0].matches[1] removed", "/admin"),
+            ),
+            (
+                "path-constraint-removed",
+                self._route(
+                    [
+                        {
+                            "path": {"type": "PathPrefix", "value": "/api"},
+                            "method": "GET",
+                        }
+                    ]
+                ),
+                self._route([{"method": "GET"}]),
+                ("rules[0].matches[0] lost", "path", "/api"),
+            ),
+            (
+                "sole-path-constraint-emptied",
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                self._route([{}]),
+                ("rules[0].matches[0] lost", "path", "/api"),
+            ),
+            (
+                "exact-path-type-dropped",
+                self._route([{"path": {"type": "Exact", "value": "/api"}}]),
+                self._route([{"path": {"value": "/api"}}]),
+                ("path.type", "Exact"),
+            ),
+            (
+                "exact-path-type-widened-to-prefix",
+                self._route([{"path": {"type": "Exact", "value": "/api"}}]),
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                ("path.type", "Exact"),
+            ),
+            (
+                "headers-constraint-removed",
+                self._route(
+                    [
+                        {
+                            "path": {"type": "PathPrefix", "value": "/api"},
+                            "headers": [{"name": "X-Env", "value": "prod"}],
+                        }
+                    ]
+                ),
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                ("headers", "X-Env"),
+            ),
+            (
+                "single-header-item-removed",
+                self._route([full_match]),
+                self._route(
+                    [
+                        {
+                            **full_match,
+                            "headers": [
+                                {"type": "Exact", "name": "X-Env", "value": "prod"}
+                            ],
+                        }
+                    ]
+                ),
+                ("headers", "X-Tier"),
+            ),
+            (
+                "queryparams-constraint-removed",
+                self._route(
+                    [
+                        {
+                            "path": {"type": "PathPrefix", "value": "/api"},
+                            "queryParams": [{"name": "version", "value": "2"}],
+                        }
+                    ]
+                ),
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                ("queryParams", "version"),
+            ),
+            (
+                "single-queryparam-item-removed",
+                self._route([full_match]),
+                self._route(
+                    [
+                        {
+                            **full_match,
+                            "queryParams": [
+                                {"type": "Exact", "name": "version", "value": "2"}
+                            ],
+                        }
+                    ]
+                ),
+                ("queryParams", "region"),
+            ),
+            (
+                "method-constraint-removed",
+                self._route(
+                    [
+                        {
+                            "path": {"type": "PathPrefix", "value": "/api"},
+                            "method": "GET",
+                        }
+                    ]
+                ),
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                ("method", "GET"),
+            ),
+            (
+                "multiple-constraints-removed-single-finding",
+                self._route([full_match]),
+                self._route([{"path": {"type": "PathPrefix", "value": "/api"}}]),
+                ("headers", "X-Env", "queryParams", "version", "method", "GET"),
+            ),
+            (
+                "second-rule-widened",
+                self._route(
+                    [admin_match],
+                    extra_rules=[
+                        {
+                            "matches": [
+                                {
+                                    "path": {"type": "PathPrefix", "value": "/v2"},
+                                    "method": "POST",
+                                }
+                            ],
+                            "backendRefs": [{"name": "api-v2", "port": 8080}],
+                        }
+                    ],
+                ),
+                self._route(
+                    [admin_match],
+                    extra_rules=[
+                        {
+                            "matches": [
+                                {"path": {"type": "PathPrefix", "value": "/v2"}}
+                            ],
+                            "backendRefs": [{"name": "api-v2", "port": 8080}],
+                        }
+                    ],
+                ),
+                ("rules[1].matches[0] lost", "method", "POST"),
+            ),
+        )
+        for name, before, after, needles in cases:
+            with self.subTest(case=name):
+                F, _, found = rules([before], [after])
+                self.assertIn(self.RULE, found)
+                items = [i for i in F.items if i["rule"] == self.RULE]
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["severity"], "high")
+                self.assertEqual(items[0]["resource"], "HTTPRoute/prod/api")
+                for needle in needles:
+                    self.assertIn(needle, items[0]["evidence"])
+
+    def test_safe_controls_and_other_kinds_clean(self):
+        base_match = {
+            "path": {"type": "PathPrefix", "value": "/api"},
+            "headers": [{"name": "X-Env", "value": "prod"}],
+        }
+        base = self._route([base_match])
+        controls = (
+            ("unchanged", base, copy.deepcopy(base)),
+            (
+                "label-only",
+                base,
+                self._route([copy.deepcopy(base_match)], labels={"tier": "edge"}),
+            ),
+            (
+                "reordered-matches",
+                self._route([base_match, {"path": {"value": "/admin"}}]),
+                self._route([{"path": {"value": "/admin"}}, copy.deepcopy(base_match)]),
+            ),
+            (
+                "reordered-headers",
+                self._route(
+                    [
+                        {
+                            "headers": [
+                                {"name": "X-A", "value": "1"},
+                                {"name": "X-B", "value": "2"},
+                            ]
+                        }
+                    ]
+                ),
+                self._route(
+                    [
+                        {
+                            "headers": [
+                                {"name": "X-B", "value": "2"},
+                                {"name": "X-A", "value": "1"},
+                            ]
+                        }
+                    ]
+                ),
+            ),
+            (
+                "added-match-entry",
+                base,
+                self._route(
+                    [
+                        copy.deepcopy(base_match),
+                        {"path": {"type": "PathPrefix", "value": "/v2"}},
+                    ]
+                ),
+            ),
+            (
+                "added-method-constraint",
+                base,
+                self._route([{**base_match, "method": "GET"}]),
+            ),
+            (
+                "added-header-constraint",
+                base,
+                self._route(
+                    [
+                        {
+                            **base_match,
+                            "headers": [
+                                {"name": "X-Env", "value": "prod"},
+                                {"name": "X-Tier", "value": "gold"},
+                            ],
+                        }
+                    ]
+                ),
+            ),
+            (
+                "added-queryparam-constraint",
+                base,
+                self._route(
+                    [
+                        {
+                            **base_match,
+                            "queryParams": [{"name": "version", "value": "2"}],
+                        }
+                    ]
+                ),
+            ),
+            (
+                "narrowed-path-type-to-exact",
+                base,
+                self._route(
+                    [
+                        {
+                            **base_match,
+                            "path": {"type": "Exact", "value": "/api"},
+                        }
+                    ]
+                ),
+            ),
+            (
+                "header-name-case-only",
+                base,
+                self._route(
+                    [
+                        {
+                            "path": {"type": "PathPrefix", "value": "/api"},
+                            "headers": [{"name": "x-env", "value": "prod"}],
+                        }
+                    ]
+                ),
+            ),
+            (
+                "default-path-type-omitted",
+                base,
+                self._route(
+                    [
+                        {
+                            "path": {"value": "/api"},
+                            "headers": [{"name": "X-Env", "value": "prod"}],
+                        }
+                    ]
+                ),
+            ),
+            (
+                "no-matches-before-or-after",
+                self._route(None),
+                self._route(None, labels={"tier": "edge"}),
+            ),
+            (
+                "matches-added-where-none-existed",
+                self._route(None),
+                copy.deepcopy(base),
+            ),
+            (
+                "grpcroute-with-matches-removed",
+                self._route(
+                    [{"method": {"service": "acme.Users", "method": "Get"}}],
+                    kind="GRPCRoute",
+                ),
+                self._route(None, kind="GRPCRoute"),
+            ),
+            (
+                "custom-resource-with-matches-removed",
+                self._route([copy.deepcopy(base_match)], kind="CustomRoute"),
+                self._route(None, kind="CustomRoute"),
+            ),
+        )
+        for name, before, after in controls:
+            with self.subTest(case=name):
+                _, _, found = rules([before], [after])
+                self.assertNotIn(self.RULE, found)
+
+        # Newly added HTTPRoute stays clean.
+        _, _, added = rules([], [base])
+        self.assertNotIn(self.RULE, added)
+
+
 class TestGRPCRouteBackendChange(unittest.TestCase):
     def _route(self, backend_refs, labels=None, kind="GRPCRoute"):
         res = {
