@@ -12143,6 +12143,61 @@ class TestNodeNamePinning(unittest.TestCase):
         self.assertNotIn("node-name-pinning", new_pod)
 
 
+class TestGRPCRouteMatches(unittest.TestCase):
+    method = {"service": "shop.Cart", "method": "Get", "type": "Exact"}
+    header = {"name": "x-team", "value": "blue"}
+
+    def route(self, matches, kind="GRPCRoute"):
+        rule = {} if matches is None else {"matches": matches}
+        return {"kind": kind, "metadata": {"name": "cart"}, "spec": {"rules": [rule]}}
+
+    def test_match_losses(self):
+        match = {"method": self.method, "headers": [self.header]}
+        cases = [
+            (None, "shop.Cart"),
+            ([{"method": self.method}], "x-team"),
+            ([{"headers": [self.header]}], "method"),
+        ]
+        for field in self.method:
+            remaining = {k: v for k, v in self.method.items() if k != field}
+            cases.append(([{**match, "method": remaining}], "method." + field))
+        for after, evidence in cases:
+            with self.subTest(after=after):
+                findings, _, found = rules([self.route([match])], [self.route(after)])
+                items = [
+                    i
+                    for i in findings.items
+                    if i["rule"] == "grpcroute-matches-widened"
+                ]
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["severity"], "high")
+                self.assertIn(evidence, items[0]["evidence"])
+                self.assertNotIn("httproute-matches-widened", found)
+
+    def test_safe_changes(self):
+        basic = {"method": {"service": "shop.Cart"}}
+        strict = {"method": self.method, "headers": [self.header]}
+        route = self.route([basic])
+        labelled = self.route([basic])
+        labelled["metadata"]["labels"] = {"env": "dev"}
+        for before, after in [
+            ([], route),
+            ([route], route),
+            ([route], labelled),
+            ([route], self.route([strict])),
+            ([self.route(None)], self.route(None)),
+            ([self.route([basic, strict])], self.route([strict, basic])),
+        ]:
+            self.assertNotIn("grpcroute-matches-widened", rules(before, [after])[2])
+        for kind in ("HTTPRoute", "Other"):
+            found = rules(
+                [self.route([{"method": "GET"}], kind)], [self.route(None, kind)]
+            )[2]
+            self.assertNotIn("grpcroute-matches-widened", found)
+            if kind == "HTTPRoute":
+                self.assertIn("httproute-matches-widened", found)
+
+
 class TestHTTPRouteFilterChange(unittest.TestCase):
     def _route(self, filters=None, labels=None, kind="HTTPRoute"):
         rule = {
