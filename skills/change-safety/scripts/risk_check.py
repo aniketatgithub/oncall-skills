@@ -4358,7 +4358,7 @@ def _fmt_redirect_list(redirects):
     return ", ".join(parts)
 
 
-def _httproute_filter_changes(before, after):
+def _route_filter_changes(before, after, *, mirrors_only=False):
     b_rules = get(before, "spec", "rules") or []
     a_rules = get(after, "spec", "rules") or []
     if not isinstance(b_rules, list) or not isinstance(a_rules, list):
@@ -4377,6 +4377,8 @@ def _httproute_filter_changes(before, after):
                 "rules[%d].filters RequestMirror: %s -> %s"
                 % (idx, _fmt_mirror_list(b_mirrors), _fmt_mirror_list(a_mirrors))
             )
+        if mirrors_only:
+            continue
         if b_rewrites != a_rewrites:
             changes.append(
                 "rules[%d].filters URLRewrite: %s -> %s"
@@ -4721,7 +4723,7 @@ def _check_httproute(F, before, after, label):
             "Confirm callers, connection pools, and upstream budgets can "
             "tolerate the longer or unbounded timeout before rolling out.",
         )
-    filter_changes = _httproute_filter_changes(before, after)
+    filter_changes = _route_filter_changes(before, after)
     if filter_changes:
         F.add(
             "httproute-filter-change",
@@ -4770,6 +4772,18 @@ def _check_grpcroute(F, before, after, label):
             "repointing gRPC traffic to different backend Services.",
             "Verify the target Service and port exist, serve the same gRPC "
             "methods, and are healthy before shifting Gateway traffic.",
+        )
+    filter_changes = _route_filter_changes(before, after, mirrors_only=True)
+    if filter_changes:
+        F.add(
+            "grpcroute-filter-change",
+            "high",
+            label,
+            "%s spec.rules filters: %s" % (label, "; ".join(filter_changes)),
+            "GRPCRoute RequestMirror changed. Mirroring copies live gRPC requests "
+            "including message contents to another backend.",
+            "Confirm the intended mirror destination, its capacity and permission "
+            "to receive request data before rollout.",
         )
 
 
