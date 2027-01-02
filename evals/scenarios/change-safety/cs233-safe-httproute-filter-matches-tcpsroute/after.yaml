@@ -1,0 +1,46 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+  namespace: prod
+  labels:
+    team: platform
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - api.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+          headers:
+            - name: x-tenant
+              value: internal
+          method: GET
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: x-request-source
+                value: gateway
+      backendRefs:
+        - name: api-v1
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TCPSRoute
+metadata:
+  name: db-proxy
+  namespace: prod
+  labels:
+    team: platform
+spec:
+  parentRefs:
+    - name: edge
+  rules:
+    - backendRefs:
+        - name: db-primary
+          port: 5432
+          weight: 1

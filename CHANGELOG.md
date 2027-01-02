@@ -163,6 +163,22 @@ measured values at each release, reproducible with
   implicit defaults stay clean). Eval scenarios CS230 (danger)
   and CS231 (safe control). 331 named rules, 231/231 eval
   scenarios, 0/101 false positives, 694 unit tests.
+- Change-safety rules `httproute-filter-change` (high,
+  issue #263, PR #264 by techkayacodes: an HTTPRoute rule
+  gains, changes, or removes a `RequestMirror`, `URLRewrite`,
+  or `RequestRedirect` filter, copying live traffic to another
+  backend or sending users to a new destination;
+  header-modifier-only tweaks stay clean),
+  `httproute-matches-widened` (high, issue #262, PR #265 by
+  JoelObinnaEze: an HTTPRoute rule loses a `matches` entry or
+  a path/headers/queryParams/method constraint, silently
+  broadening which requests it serves; adding constraints
+  stays clean), and `tcpsroute-backend-change` (high,
+  issue #231, PR #266 by JoelObinnaEze: TCPSRoute
+  `backendRefs` repointed; weight-only changes stay clean).
+  Eval scenarios CS232 (danger) and CS233 (safe control).
+  334 named rules, 233/233 eval scenarios, 0/102 false
+  positives, 702 unit tests.
 
 ## [0.5.2] - 2026-12-19
 

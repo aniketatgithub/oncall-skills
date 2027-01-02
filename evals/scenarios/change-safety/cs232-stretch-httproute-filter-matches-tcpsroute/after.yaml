@@ -1,0 +1,37 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+  namespace: prod
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - api.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      filters:
+        - type: RequestMirror
+          requestMirror:
+            backendRef:
+              name: api-shadow
+              port: 8080
+      backendRefs:
+        - name: api-v1
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: TCPSRoute
+metadata:
+  name: db-proxy
+  namespace: prod
+spec:
+  parentRefs:
+    - name: edge
+  rules:
+    - backendRefs:
+        - name: db-replica
+          port: 5432
