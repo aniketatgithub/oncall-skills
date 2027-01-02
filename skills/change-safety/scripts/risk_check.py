@@ -4456,6 +4456,8 @@ def _fmt_httproute_match(match):
     method = match.get("method")
     if isinstance(method, str) and method.strip():
         parts.append("method=%s" % method.strip())
+    elif isinstance(method, dict) and method:
+        parts.append("method=%s" % _fmt(method))
     for field in ("headers", "queryParams"):
         items = match.get(field)
         if isinstance(items, list) and items:
@@ -4485,9 +4487,14 @@ def _httproute_match_preserves_all(b_match, a_match):
         if a_match.get("path") != b_path:
             return False
     b_method = b_match.get("method")
+    a_method = a_match.get("method")
     if isinstance(b_method, str) and b_method.strip():
-        a_method = a_match.get("method")
         if not isinstance(a_method, str) or a_method.strip() != b_method.strip():
+            return False
+    elif isinstance(b_method, dict):
+        if not isinstance(a_method, dict) or any(
+            a_method.get(k) != v for k, v in b_method.items()
+        ):
             return False
     elif b_method not in (None, ""):
         if a_match.get("method") != b_method:
@@ -4518,6 +4525,8 @@ def _httproute_match_overlap(b_match, a_match):
         and b_method.strip() == a_method.strip()
     ):
         score += 2
+    if isinstance(b_method, dict) and isinstance(a_method, dict):
+        score += sum(a_method.get(k) == v for k, v in b_method.items())
     for field, ci in (("headers", True), ("queryParams", False)):
         b_counts, _ = _httproute_match_item_counts(b_match.get(field), ci)
         a_counts, _ = _httproute_match_item_counts(a_match.get(field), ci)
@@ -4561,10 +4570,15 @@ def _httproute_match_removed_constraints(b_match, a_match):
     a_set = isinstance(a_method, str) and bool(a_method.strip())
     if b_set and not a_set:
         lost.append("method (%s)" % b_method.strip())
+    if isinstance(b_method, dict):
+        remaining = a_method if isinstance(a_method, dict) else {}
+        for key in ("service", "method", "type"):
+            if b_method.get(key) and not remaining.get(key):
+                lost.append("method.%s (%s)" % (key, b_method[key]))
     return lost
 
 
-def _httproute_matches_changes(before, after):
+def _route_matches_changes(before, after):
     b_rules = get(before, "spec", "rules") or []
     a_rules = get(after, "spec", "rules") or []
     if not isinstance(b_rules, list) or not isinstance(a_rules, list):
@@ -4734,7 +4748,7 @@ def _check_httproute(F, before, after, label):
             "Verify the mirror target capacity/data-handling rules or confirm the "
             "rewritten/redirected destination before rolling out.",
         )
-    matches_changes = _httproute_matches_changes(before, after)
+    matches_changes = _route_matches_changes(before, after)
     if matches_changes:
         F.add(
             "httproute-matches-widened",
@@ -4752,6 +4766,16 @@ def _check_httproute(F, before, after, label):
 def _check_grpcroute(F, before, after, label):
     if before.get("kind") != "GRPCRoute":
         return
+    changes = _route_matches_changes(before, after)
+    if changes:
+        F.add(
+            "grpcroute-matches-widened",
+            "high",
+            label,
+            "%s spec.rules matches: %s" % (label, "; ".join(changes)),
+            "Removing gRPC match constraints can route additional calls to this backend.",
+            "Review the affected services, methods and headers against adjacent rules before rollout.",
+        )
     # GRPCRoute backendRefs have the same shape as HTTPRoute's.
     b_refs = _httproute_backends(before)
     a_refs = _httproute_backends(after)
