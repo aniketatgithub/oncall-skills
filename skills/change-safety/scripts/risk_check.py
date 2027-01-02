@@ -4242,6 +4242,158 @@ def _httproute_timeout_changes(before, after):
     return changes
 
 
+def _norm_path_modifier(path_cfg):
+    if not isinstance(path_cfg, dict):
+        return None
+    return (
+        path_cfg.get("type"),
+        path_cfg.get("replaceFullPath"),
+        path_cfg.get("replacePrefixMatch"),
+    )
+
+
+def _fmt_path_modifier(norm):
+    if not norm:
+        return "none"
+    ptype, full_path, prefix = norm
+    val = full_path if full_path is not None else prefix
+    if ptype and val is not None:
+        return "%s:%s" % (ptype, val)
+    return str(val or ptype or "none")
+
+
+def _extract_httproute_rule_filters(rule):
+    """Extract normalized RequestMirror, URLRewrite, and RequestRedirect filters from one rule.
+
+    Header-modifier filters (RequestHeaderModifier/ResponseHeaderModifier) are intentionally
+    ignored so benign header tweaks stay clean.
+    """
+    mirrors = []
+    rewrites = []
+    redirects = []
+    raw_filters = rule.get("filters") or []
+    if not isinstance(raw_filters, list):
+        return mirrors, rewrites, redirects
+    for flt in raw_filters:
+        if not isinstance(flt, dict):
+            continue
+        ftype = flt.get("type")
+        if ftype == "RequestMirror":
+            cfg = flt.get("requestMirror")
+            bref = cfg.get("backendRef") if isinstance(cfg, dict) else None
+            if isinstance(bref, dict):
+                mirrors.append(
+                    (
+                        str(bref.get("namespace") or ""),
+                        str(bref.get("name") or ""),
+                        bref.get("port"),
+                    )
+                )
+            else:
+                mirrors.append(("", "", None))
+        elif ftype == "URLRewrite":
+            cfg = flt.get("urlRewrite")
+            if isinstance(cfg, dict):
+                rewrites.append(
+                    (
+                        cfg.get("hostname"),
+                        _norm_path_modifier(cfg.get("path")),
+                    )
+                )
+            else:
+                rewrites.append((None, None))
+        elif ftype == "RequestRedirect":
+            cfg = flt.get("requestRedirect")
+            if isinstance(cfg, dict):
+                redirects.append(
+                    (
+                        cfg.get("scheme"),
+                        cfg.get("hostname"),
+                        _norm_path_modifier(cfg.get("path")),
+                    )
+                )
+            else:
+                redirects.append((None, None, None))
+    mirrors.sort(key=lambda item: (item[0], item[1], str(item[2])))
+    rewrites.sort(key=lambda item: (str(item[0] or ""), str(item[1] or "")))
+    redirects.sort(
+        key=lambda item: (str(item[0] or ""), str(item[1] or ""), str(item[2] or ""))
+    )
+    return mirrors, rewrites, redirects
+
+
+def _fmt_mirror_list(mirrors):
+    if not mirrors:
+        return "none"
+    return _fmt_httproute_backends(mirrors)
+
+
+def _fmt_rewrite_list(rewrites):
+    if not rewrites:
+        return "none"
+    parts = []
+    for host, path in rewrites:
+        bits = []
+        if host:
+            bits.append("hostname=%s" % host)
+        if path:
+            bits.append("path=%s" % _fmt_path_modifier(path))
+        parts.append(",".join(bits) if bits else "empty")
+    return ", ".join(parts)
+
+
+def _fmt_redirect_list(redirects):
+    if not redirects:
+        return "none"
+    parts = []
+    for scheme, host, path in redirects:
+        bits = []
+        if scheme:
+            bits.append("scheme=%s" % scheme)
+        if host:
+            bits.append("hostname=%s" % host)
+        if path:
+            bits.append("path=%s" % _fmt_path_modifier(path))
+        parts.append(",".join(bits) if bits else "empty")
+    return ", ".join(parts)
+
+
+def _httproute_filter_changes(before, after):
+    b_rules = get(before, "spec", "rules") or []
+    a_rules = get(after, "spec", "rules") or []
+    if not isinstance(b_rules, list) or not isinstance(a_rules, list):
+        return []
+    changes = []
+    for idx, b_rule in enumerate(b_rules):
+        if idx >= len(a_rules):
+            break
+        a_rule = a_rules[idx]
+        if not isinstance(b_rule, dict) or not isinstance(a_rule, dict):
+            continue
+        b_mirrors, b_rewrites, b_redirects = _extract_httproute_rule_filters(b_rule)
+        a_mirrors, a_rewrites, a_redirects = _extract_httproute_rule_filters(a_rule)
+        if b_mirrors != a_mirrors:
+            changes.append(
+                "rules[%d].filters RequestMirror: %s -> %s"
+                % (idx, _fmt_mirror_list(b_mirrors), _fmt_mirror_list(a_mirrors))
+            )
+        if b_rewrites != a_rewrites:
+            changes.append(
+                "rules[%d].filters URLRewrite: %s -> %s"
+                % (idx, _fmt_rewrite_list(b_rewrites), _fmt_rewrite_list(a_rewrites))
+            )
+        if b_redirects != a_redirects:
+            changes.append(
+                "rules[%d].filters RequestRedirect: %s -> %s"
+                % (
+                    idx,
+                    _fmt_redirect_list(b_redirects),
+                    _fmt_redirect_list(a_redirects),
+                )
+            )
+    return changes
+
+
 def _httproute_match_item_counts(items, case_insensitive=False):
     counts = {}
     labels = {}
@@ -4569,6 +4721,19 @@ def _check_httproute(F, before, after, label):
             "Confirm callers, connection pools, and upstream budgets can "
             "tolerate the longer or unbounded timeout before rolling out.",
         )
+    filter_changes = _httproute_filter_changes(before, after)
+    if filter_changes:
+        F.add(
+            "httproute-filter-change",
+            "high",
+            label,
+            "%s spec.rules filters: %s" % (label, "; ".join(filter_changes)),
+            "HTTPRoute rule traffic-shaping filter changed (RequestMirror copies "
+            "live requests including bodies to another backend; URLRewrite and "
+            "RequestRedirect send users to a different host, path, or scheme).",
+            "Verify the mirror target capacity/data-handling rules or confirm the "
+            "rewritten/redirected destination before rolling out.",
+        )
     matches_changes = _httproute_matches_changes(before, after)
     if matches_changes:
         F.add(
@@ -4629,6 +4794,30 @@ def _check_tlsroute(F, before, after, label):
             "repointing TLS passthrough traffic to different backend Services.",
             "Verify the target Service and port exist, terminate TLS for the "
             "same hostnames, and are healthy before shifting Gateway traffic.",
+        )
+
+
+def _check_tcpsroute(F, before, after, label):
+    if before.get("kind") != "TCPSRoute":
+        return
+    # TCPSRoute backendRefs have the same shape as HTTPRoute's.
+    b_refs = _httproute_backends(before)
+    a_refs = _httproute_backends(after)
+    if b_refs != a_refs:
+        F.add(
+            "tcpsroute-backend-change",
+            "high",
+            label,
+            "%s spec.rules backendRefs: %s -> %s"
+            % (
+                label,
+                _fmt_httproute_backends(b_refs),
+                _fmt_httproute_backends(a_refs),
+            ),
+            "TCPSRoute backendRefs changed (name, namespace, or port), "
+            "repointing TLS-terminated TCP traffic to different backend Services.",
+            "Verify the target Service and port exist, accept TCP traffic on "
+            "that port, and are healthy before shifting Gateway traffic.",
         )
 
 
@@ -9002,6 +9191,7 @@ def compare_pair(F, before, after):
     _check_httproute(F, before, after, label)
     _check_grpcroute(F, before, after, label)
     _check_tlsroute(F, before, after, label)
+    _check_tcpsroute(F, before, after, label)
     _check_tcproute(F, before, after, label)
     _check_udproute(F, before, after, label)
     _check_referencegrant(F, before, after, label)

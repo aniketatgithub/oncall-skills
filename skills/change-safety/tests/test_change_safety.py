@@ -10698,6 +10698,76 @@ class TestTLSRouteBackendChange(unittest.TestCase):
                 self.assertNotIn("tlsroute-backend-change", found)
 
 
+class TestTCPSRouteBackendChange(unittest.TestCase):
+    def _route(self, backend_refs, labels=None, kind="TCPSRoute"):
+        res = {
+            "apiVersion": "gateway.networking.k8s.io/v1alpha2",
+            "kind": kind,
+            "metadata": {"name": "tcps", "namespace": "prod"},
+            "spec": {
+                "hostnames": ["db.example.test"],
+                "rules": [{"backendRefs": backend_refs}],
+            },
+        }
+        if labels is not None:
+            res["metadata"]["labels"] = labels
+        return res
+
+    def test_backend_ref_changes_flagged(self):
+        base = self._route([{"name": "db-v1", "port": 5432}])
+        cases = (
+            self._route([{"name": "db-v2", "port": 5432}]),
+            self._route([{"name": "db-v1", "namespace": "canary", "port": 5432}]),
+            self._route([{"name": "db-v1", "port": 6432}]),
+            self._route(
+                [
+                    {"name": "db-v1", "port": 5432},
+                    {"name": "db-v2", "port": 5432},
+                ]
+            ),
+            self._route([]),
+        )
+        for after in cases:
+            with self.subTest(after=after):
+                F, _, found = rules([base], [after])
+                self.assertIn("tcpsroute-backend-change", found)
+                self.assertNotIn("httproute-backend-change", found)
+                self.assertNotIn("grpcroute-backend-change", found)
+                self.assertNotIn("tlsroute-backend-change", found)
+                item = next(
+                    i for i in F.items if i["rule"] == "tcpsroute-backend-change"
+                )
+                self.assertEqual(item["severity"], "high")
+                self.assertEqual(item["resource"], "TCPSRoute/prod/tcps")
+                self.assertIn("backendRefs", item["evidence"])
+
+    def test_safe_controls_clean(self):
+        base = self._route([{"name": "db-v1", "port": 5432}])
+        for after in (
+            self._route([{"name": "db-v1", "port": 5432}], labels={"tier": "edge"}),
+            self._route([{"name": "db-v1", "port": 5432, "weight": 50}]),
+            self._route([{"name": "db-v1", "port": 5432}]),
+        ):
+            with self.subTest(after=after):
+                _, _, found = rules([base], [after])
+                self.assertNotIn("tcpsroute-backend-change", found)
+        _, _, added = rules([], [base])
+        self.assertNotIn("tcpsroute-backend-change", added)
+
+    def test_other_route_kinds_do_not_fire_tcps_rule(self):
+        for kind, rule in (
+            ("HTTPRoute", "httproute-backend-change"),
+            ("GRPCRoute", "grpcroute-backend-change"),
+            ("TLSRoute", "tlsroute-backend-change"),
+        ):
+            with self.subTest(kind=kind):
+                before = self._route([{"name": "web-v1", "port": 443}], kind=kind)
+                after = self._route([{"name": "web-v2", "port": 443}], kind=kind)
+                _, _, found = rules([before], [after])
+                self.assertIn(rule, found)
+                self.assertNotIn("tcpsroute-backend-change", found)
+
+
 class TestGatewayAllowedRoutesWidened(unittest.TestCase):
     RULE = "gateway-allowed-routes-widened"
 
@@ -12071,3 +12141,146 @@ class TestNodeNamePinning(unittest.TestCase):
         self.assertNotIn("node-name-pinning", new)
         _, _, new_pod = rules([], [self._workload("node-a", kind="Pod")])
         self.assertNotIn("node-name-pinning", new_pod)
+
+
+class TestHTTPRouteFilterChange(unittest.TestCase):
+    def _route(self, filters=None, labels=None, kind="HTTPRoute"):
+        rule = {
+            "backendRefs": [{"name": "api", "port": 8080}],
+        }
+        if filters is not None:
+            rule["filters"] = filters
+        res = {
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": kind,
+            "metadata": {"name": "api-route", "namespace": "prod"},
+            "spec": {"rules": [rule]},
+        }
+        if labels is not None:
+            res["metadata"]["labels"] = labels
+        return res
+
+    def test_mirror_added_changed_or_removed_flagged(self):
+        mirror_a = {
+            "type": "RequestMirror",
+            "requestMirror": {"backendRef": {"name": "shadow-a", "port": 8080}},
+        }
+        mirror_b = {
+            "type": "RequestMirror",
+            "requestMirror": {"backendRef": {"name": "shadow-b", "port": 8080}},
+        }
+        for label_case, before, after in (
+            ("mirror-added", self._route(), self._route([mirror_a])),
+            ("mirror-changed", self._route([mirror_a]), self._route([mirror_b])),
+            ("mirror-removed", self._route([mirror_a]), self._route([])),
+        ):
+            with self.subTest(case=label_case):
+                F, _, found = rules([before], [after])
+                self.assertIn("httproute-filter-change", found)
+                items = [i for i in F.items if i["rule"] == "httproute-filter-change"]
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["severity"], "high")
+                self.assertIn("RequestMirror", items[0]["evidence"])
+
+    def test_url_rewrite_and_request_redirect_changes_flagged(self):
+        rw_v1 = {
+            "type": "URLRewrite",
+            "urlRewrite": {
+                "hostname": "v1.internal",
+                "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/v1"},
+            },
+        }
+        rw_v2 = {
+            "type": "URLRewrite",
+            "urlRewrite": {
+                "hostname": "v2.internal",
+                "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/v2"},
+            },
+        }
+        rd_https = {
+            "type": "RequestRedirect",
+            "requestRedirect": {
+                "scheme": "https",
+                "hostname": "app.example.com",
+                "path": {"type": "ReplaceFullPath", "replaceFullPath": "/login"},
+            },
+        }
+        rd_other = {
+            "type": "RequestRedirect",
+            "requestRedirect": {
+                "scheme": "http",
+                "hostname": "other.example.com",
+                "path": {"type": "ReplaceFullPath", "replaceFullPath": "/signin"},
+            },
+        }
+        for label_case, before, after, token in (
+            (
+                "rewrite-changed",
+                self._route([rw_v1]),
+                self._route([rw_v2]),
+                "URLRewrite",
+            ),
+            ("rewrite-removed", self._route([rw_v1]), self._route([]), "URLRewrite"),
+            (
+                "redirect-changed",
+                self._route([rd_https]),
+                self._route([rd_other]),
+                "RequestRedirect",
+            ),
+            (
+                "redirect-removed",
+                self._route([rd_https]),
+                self._route([]),
+                "RequestRedirect",
+            ),
+        ):
+            with self.subTest(case=label_case):
+                F, _, found = rules([before], [after])
+                self.assertIn("httproute-filter-change", found)
+                items = [i for i in F.items if i["rule"] == "httproute-filter-change"]
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["severity"], "high")
+                self.assertIn(token, items[0]["evidence"])
+
+    def test_safe_controls_and_other_kinds_stay_clean(self):
+        mirror_a = {
+            "type": "RequestMirror",
+            "requestMirror": {"backendRef": {"name": "shadow-a", "port": 8080}},
+        }
+        req_hdr = {
+            "type": "RequestHeaderModifier",
+            "requestHeaderModifier": {
+                "set": [{"name": "X-Env", "value": "prod"}],
+                "add": [{"name": "X-Trace", "value": "1"}],
+            },
+        }
+        resp_hdr = {
+            "type": "ResponseHeaderModifier",
+            "responseHeaderModifier": {"remove": ["Server"]},
+        }
+        for label_case, before, after in (
+            ("unchanged", self._route([mirror_a]), self._route([mirror_a])),
+            (
+                "label-only",
+                self._route([mirror_a]),
+                self._route([mirror_a], labels={"team": "edge"}),
+            ),
+            ("req-header-added", self._route(), self._route([req_hdr])),
+            (
+                "header-mod-changed",
+                self._route([mirror_a, req_hdr]),
+                self._route([mirror_a, resp_hdr]),
+            ),
+            ("header-mod-removed", self._route([req_hdr]), self._route([])),
+            (
+                "non-httproute-kind",
+                self._route(kind="GRPCRoute"),
+                self._route([mirror_a], kind="GRPCRoute"),
+            ),
+        ):
+            with self.subTest(case=label_case):
+                _, _, found = rules([before], [after])
+                self.assertNotIn("httproute-filter-change", found)
+        # Newly added HTTPRoute stays clean.
+        _, _, new_found = rules([], [self._route([mirror_a])])
+        self.assertNotIn("httproute-filter-change", new_found)
